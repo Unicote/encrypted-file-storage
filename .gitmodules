@@ -1,0 +1,3 @@
+[submodule "modules/crypto"]
+	path = modules/crypto
+	url = https://github.com/Unicote/crypto-labs.git
