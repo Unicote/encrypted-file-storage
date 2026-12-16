@@ -17,16 +17,21 @@ import (
 )
 
 const (
-	magic           = "CRYPT01"
-	saltSize        = 16
-	headerSize      = len(magic) + 2 + saltSize
-	RC5        byte = 1
-	Serpent    byte = 2
+	magic      = "CRYPT01"
+	saltSize   = 16
+	headerSize = len(magic) + 2 + saltSize
+)
+
+type Algorithm byte
+
+const (
+	RC5 Algorithm = iota
+	Serpent
 )
 
 var ErrInvalidFile = errors.New("corrupted file or invalid key")
 
-func ParseAlgorithm(name string) (byte, error) {
+func ParseAlgorithm(name string) (Algorithm, error) {
 	switch name {
 	case "rc5":
 		return RC5, nil
@@ -67,7 +72,7 @@ func ValidateKey(key []byte) error {
 	}
 }
 
-func newBlock(algorithm byte) (cipher.SymmetricAlgorithm, error) {
+func newBlock(algorithm Algorithm) (cipher.SymmetricAlgorithm, error) {
 	switch algorithm {
 	case RC5:
 		block, err := rc5.NewRC5(rc5.DefaultWordBits, rc5.DefaultRounds)
@@ -99,7 +104,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...cipher.Mode) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm Algorithm, selectedModes ...cipher.Mode) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -119,7 +124,7 @@ func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...cipher.Mode
 	}
 	header := make([]byte, headerSize)
 	copy(header, magic)
-	header[len(magic)] = algorithm
+	header[len(magic)] = byte(algorithm)
 	header[len(magic)+1] = byte(mode)
 	if _, err := rand.Read(header[len(magic)+2:]); err != nil {
 		return nil, err
@@ -167,7 +172,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
-	block, err := newBlock(header[len(magic)])
+	block, err := newBlock(Algorithm(header[len(magic)]))
 	if err != nil {
 		return nil, err
 	}
