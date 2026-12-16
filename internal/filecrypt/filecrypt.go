@@ -75,17 +75,9 @@ func ValidateKey(key []byte) error {
 func newBlock(algorithm Algorithm) (cipher.SymmetricAlgorithm, error) {
 	switch algorithm {
 	case RC5:
-		block, err := rc5.NewRC5(rc5.DefaultWordBits, rc5.DefaultRounds)
-		if err != nil {
-			return nil, err
-		}
-		return block, nil
+		return rc5.NewRC5(rc5.DefaultWordBits, rc5.DefaultRounds)
 	case Serpent:
-		block, err := serpent.NewSerpent()
-		if err != nil {
-			return nil, err
-		}
-		return block, nil
+		return serpent.NewSerpent()
 	default:
 		return nil, ErrInvalidFile
 	}
