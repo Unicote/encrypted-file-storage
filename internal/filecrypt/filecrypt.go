@@ -13,7 +13,7 @@ import (
 
 	"github.com/ariollex/crypto/algorithms/rc5"
 	"github.com/ariollex/crypto/algorithms/serpent"
-	"github.com/ariollex/crypto/ciphermodes"
+	"github.com/ariollex/crypto/cipher"
 )
 
 const (
@@ -36,22 +36,22 @@ const (
 
 var ErrInvalidFile = errors.New("corrupted file or invalid key")
 
-func libraryMode(mode byte) ciphermodes.Mode {
+func libraryMode(mode byte) cipher.Mode {
 	switch mode {
 	case ECB:
-		return ciphermodes.ECB
+		return cipher.ECB
 	case CBC:
-		return ciphermodes.CBC
+		return cipher.CBC
 	case PCBC:
-		return ciphermodes.PCBC
+		return cipher.PCBC
 	case CFB:
-		return ciphermodes.CFB
+		return cipher.CFB
 	case OFB:
-		return ciphermodes.OFB
+		return cipher.OFB
 	case CTR:
-		return ciphermodes.CTR
+		return cipher.CTR
 	case RD:
-		return ciphermodes.RandomDelta
+		return cipher.RandomDelta
 	default:
 		panic("invalid mode")
 	}
@@ -98,23 +98,17 @@ func ValidateKey(key []byte) error {
 	}
 }
 
-func newBlock(algorithm byte, key []byte) (ciphermodes.BlockCipher, error) {
+func newBlock(algorithm byte) (cipher.SymmetricAlgorithm, error) {
 	switch algorithm {
 	case RC5:
 		block, err := rc5.NewRC5(rc5.DefaultWordBits, rc5.DefaultRounds)
 		if err != nil {
 			return nil, err
 		}
-		if err := block.SetRoundKeys(key); err != nil {
-			return nil, err
-		}
 		return block, nil
 	case Serpent:
 		block, err := serpent.NewSerpent()
 		if err != nil {
-			return nil, err
-		}
-		if err := block.SetRoundKeys(key); err != nil {
 			return nil, err
 		}
 		return block, nil
@@ -136,7 +130,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm byte, modes ...byte) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...byte) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -145,11 +139,11 @@ func Encrypt(plaintext, key []byte, algorithm byte, modes ...byte) ([]byte, erro
 	}
 
 	mode := CBC
-	if len(modes) > 1 {
+	if len(selectedModes) > 1 {
 		return nil, errors.New("specify only one encryption mode")
 	}
-	if len(modes) == 1 {
-		mode = modes[0]
+	if len(selectedModes) == 1 {
+		mode = selectedModes[0]
 	}
 	if mode > RD {
 		return nil, errors.New("unknown encryption mode")
@@ -161,28 +155,31 @@ func Encrypt(plaintext, key []byte, algorithm byte, modes ...byte) ([]byte, erro
 	if _, err := rand.Read(header[len(magic)+2:]); err != nil {
 		return nil, err
 	}
-	block, err := newBlock(algorithm, deriveKey(key, header, "encryption")[:len(key)])
+	block, err := newBlock(algorithm)
 	if err != nil {
 		return nil, err
 	}
 	blockSize := block.BlockSize()
 	padding := blockSize - len(plaintext)%blockSize
-	data := make([]byte, len(header)+blockSize+len(plaintext)+padding, len(header)+blockSize+len(plaintext)+padding+sha256.Size)
+	data := make([]byte, len(header)+blockSize, len(header)+blockSize+len(plaintext)+padding+sha256.Size)
 	copy(data, header)
 	iv := data[len(header) : len(header)+blockSize]
 	if _, err := rand.Read(iv); err != nil {
 		return nil, err
 	}
-	payload := data[len(header)+blockSize:]
-	copy(payload, plaintext)
-	for index := len(plaintext); index < len(payload); index++ {
-		payload[index] = byte(padding)
+	contextIV := iv
+	if mode == ECB {
+		contextIV = nil
 	}
-	result, err := ciphermodes.Encrypt(libraryMode(mode), block, iv, payload)
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], libraryMode(mode), cipher.PKCS7, contextIV)
 	if err != nil {
 		return nil, err
 	}
-	copy(payload, result)
+	result := <-context.Encrypt(plaintext)
+	if result.Err != nil {
+		return nil, result.Err
+	}
+	data = append(data, result.Data...)
 	return append(data, tag(deriveKey(key, header, "authentication"), data)...), nil
 }
 
@@ -201,7 +198,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
-	block, err := newBlock(header[len(magic)], deriveKey(key, header, "encryption")[:len(key)])
+	block, err := newBlock(header[len(magic)])
 	if err != nil {
 		return nil, err
 	}
@@ -215,18 +212,17 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	if mode > RD || len(payload) == 0 || len(payload)%blockSize != 0 {
 		return nil, ErrInvalidFile
 	}
-	plaintext, err := ciphermodes.Decrypt(libraryMode(mode), block, iv, payload)
+	contextIV := iv
+	if mode == ECB {
+		contextIV = nil
+	}
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], libraryMode(mode), cipher.PKCS7, contextIV)
 	if err != nil {
 		return nil, ErrInvalidFile
 	}
-	padding := int(plaintext[len(plaintext)-1])
-	if padding < 1 || padding > blockSize || len(plaintext)-padding > api.MaxPlaintextSize {
+	result := <-context.Decrypt(payload)
+	if result.Err != nil || len(result.Data) > api.MaxPlaintextSize {
 		return nil, ErrInvalidFile
 	}
-	for _, value := range plaintext[len(plaintext)-padding:] {
-		if int(value) != padding {
-			return nil, ErrInvalidFile
-		}
-	}
-	return plaintext[:len(plaintext)-padding], nil
+	return result.Data, nil
 }
