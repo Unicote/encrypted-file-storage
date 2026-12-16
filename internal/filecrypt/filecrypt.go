@@ -2,52 +2,59 @@ package filecrypt
 
 import (
 	"bytes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"crypto-project/internal/api"
+
 	"github.com/ariollex/crypto/algorithms/rc5"
 	"github.com/ariollex/crypto/algorithms/serpent"
+	"github.com/ariollex/crypto/ciphermodes"
 )
 
 const (
-	magic           = "CP01"
+	magic           = "CRYPT01"
 	saltSize        = 16
-	headerSize      = len(magic) + 1 + saltSize
+	headerSize      = len(magic) + 2 + saltSize
 	RC5        byte = 1
 	Serpent    byte = 2
 )
 
+const (
+	ECB byte = iota
+	CBC
+	PCBC
+	CFB
+	OFB
+	CTR
+	RD
+)
+
 var ErrInvalidFile = errors.New("corrupted file or invalid key")
 
-type blockCipher struct {
-	size    int
-	encrypt func([]byte) ([]byte, error)
-	decrypt func([]byte) ([]byte, error)
-}
-
-func (block blockCipher) BlockSize() int {
-	return block.size
-}
-
-func (block blockCipher) Encrypt(dst, src []byte) {
-	data, err := block.encrypt(src[:block.size])
-	if err != nil {
-		panic(err)
+func libraryMode(mode byte) ciphermodes.Mode {
+	switch mode {
+	case ECB:
+		return ciphermodes.ECB
+	case CBC:
+		return ciphermodes.CBC
+	case PCBC:
+		return ciphermodes.PCBC
+	case CFB:
+		return ciphermodes.CFB
+	case OFB:
+		return ciphermodes.OFB
+	case CTR:
+		return ciphermodes.CTR
+	case RD:
+		return ciphermodes.RandomDelta
+	default:
+		panic("invalid mode")
 	}
-	copy(dst, data)
-}
-
-func (block blockCipher) Decrypt(dst, src []byte) {
-	data, err := block.decrypt(src[:block.size])
-	if err != nil {
-		panic(err)
-	}
-	copy(dst, data)
 }
 
 func ParseAlgorithm(name string) (byte, error) {
@@ -61,6 +68,27 @@ func ParseAlgorithm(name string) (byte, error) {
 	}
 }
 
+func ParseMode(name string) (byte, error) {
+	switch strings.ToLower(name) {
+	case "ecb":
+		return ECB, nil
+	case "cbc":
+		return CBC, nil
+	case "pcbc":
+		return PCBC, nil
+	case "cfb":
+		return CFB, nil
+	case "ofb":
+		return OFB, nil
+	case "ctr":
+		return CTR, nil
+	case "rd", "random-delta":
+		return RD, nil
+	default:
+		return 0, fmt.Errorf("unknown mode %q; choose ECB, CBC, PCBC, CFB, OFB, CTR or RD", name)
+	}
+}
+
 func ValidateKey(key []byte) error {
 	switch len(key) {
 	case 16, 24, 32:
@@ -70,7 +98,7 @@ func ValidateKey(key []byte) error {
 	}
 }
 
-func newBlock(algorithm byte, key []byte) (cipher.Block, error) {
+func newBlock(algorithm byte, key []byte) (ciphermodes.BlockCipher, error) {
 	switch algorithm {
 	case RC5:
 		block, err := rc5.NewRC5(rc5.DefaultWordBits, rc5.DefaultRounds)
@@ -80,7 +108,7 @@ func newBlock(algorithm byte, key []byte) (cipher.Block, error) {
 		if err := block.SetRoundKeys(key); err != nil {
 			return nil, err
 		}
-		return blockCipher{block.BlockSize(), block.EncryptBlock, block.DecryptBlock}, nil
+		return block, nil
 	case Serpent:
 		block, err := serpent.NewSerpent()
 		if err != nil {
@@ -89,7 +117,7 @@ func newBlock(algorithm byte, key []byte) (cipher.Block, error) {
 		if err := block.SetRoundKeys(key); err != nil {
 			return nil, err
 		}
-		return blockCipher{block.BlockSize(), block.EncryptBlock, block.DecryptBlock}, nil
+		return block, nil
 	default:
 		return nil, ErrInvalidFile
 	}
@@ -108,7 +136,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm byte) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm byte, modes ...byte) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -116,26 +144,45 @@ func Encrypt(plaintext, key []byte, algorithm byte) ([]byte, error) {
 		return nil, err
 	}
 
+	mode := CBC
+	if len(modes) > 1 {
+		return nil, errors.New("specify only one encryption mode")
+	}
+	if len(modes) == 1 {
+		mode = modes[0]
+	}
+	if mode > RD {
+		return nil, errors.New("unknown encryption mode")
+	}
 	header := make([]byte, headerSize)
 	copy(header, magic)
 	header[len(magic)] = algorithm
-	rand.Read(header[len(magic)+1:])
+	header[len(magic)+1] = mode
+	if _, err := rand.Read(header[len(magic)+2:]); err != nil {
+		return nil, err
+	}
 	block, err := newBlock(algorithm, deriveKey(key, header, "encryption")[:len(key)])
 	if err != nil {
 		return nil, err
 	}
 	blockSize := block.BlockSize()
 	padding := blockSize - len(plaintext)%blockSize
-	data := make([]byte, headerSize+blockSize+len(plaintext)+padding, headerSize+blockSize+len(plaintext)+padding+sha256.Size)
+	data := make([]byte, len(header)+blockSize+len(plaintext)+padding, len(header)+blockSize+len(plaintext)+padding+sha256.Size)
 	copy(data, header)
-	iv := data[headerSize : headerSize+blockSize]
-	rand.Read(iv)
-	payload := data[headerSize+blockSize:]
+	iv := data[len(header) : len(header)+blockSize]
+	if _, err := rand.Read(iv); err != nil {
+		return nil, err
+	}
+	payload := data[len(header)+blockSize:]
 	copy(payload, plaintext)
 	for index := len(plaintext); index < len(payload); index++ {
 		payload[index] = byte(padding)
 	}
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(payload, payload)
+	result, err := ciphermodes.Encrypt(libraryMode(mode), block, iv, payload)
+	if err != nil {
+		return nil, err
+	}
+	copy(payload, result)
 	return append(data, tag(deriveKey(key, header, "authentication"), data)...), nil
 }
 
@@ -150,6 +197,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 
 	content, signature := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
 	header := content[:headerSize]
+	mode := header[len(magic)+1]
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
@@ -159,12 +207,18 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	}
 	blockSize := block.BlockSize()
 	fields := content[headerSize:]
-	if len(fields) < 2*blockSize || len(fields)%blockSize != 0 {
+	if len(fields) < blockSize {
 		return nil, ErrInvalidFile
 	}
 
-	plaintext := make([]byte, len(fields)-blockSize)
-	cipher.NewCBCDecrypter(block, fields[:blockSize]).CryptBlocks(plaintext, fields[blockSize:])
+	iv, payload := fields[:blockSize], fields[blockSize:]
+	if mode > RD || len(payload) == 0 || len(payload)%blockSize != 0 {
+		return nil, ErrInvalidFile
+	}
+	plaintext, err := ciphermodes.Decrypt(libraryMode(mode), block, iv, payload)
+	if err != nil {
+		return nil, ErrInvalidFile
+	}
 	padding := int(plaintext[len(plaintext)-1])
 	if padding < 1 || padding > blockSize || len(plaintext)-padding > api.MaxPlaintextSize {
 		return nil, ErrInvalidFile
