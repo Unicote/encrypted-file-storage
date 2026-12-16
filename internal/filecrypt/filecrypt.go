@@ -32,7 +32,7 @@ const (
 var ErrInvalidFile = errors.New("corrupted file or invalid key")
 
 func ParseAlgorithm(name string) (Algorithm, error) {
-	switch name {
+	switch strings.ToLower(name) {
 	case "rc5":
 		return RC5, nil
 	case "serpent":
