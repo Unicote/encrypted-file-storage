@@ -102,7 +102,7 @@ func run(address string, args []string) error {
 		if err != nil {
 			return err
 		}
-		data, err := remote.request(ctx, http.MethodPost, "/"+args[0], "application/json", body)
+		data, err := awaitResponse(ctx, remote.request(ctx, http.MethodPost, "/"+args[0], "application/json", body))
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func run(address string, args []string) error {
 		if len(args) != 1 {
 			return errors.New("usage: client list")
 		}
-		data, err := remote.request(ctx, http.MethodGet, "/files", "", nil)
+		data, err := awaitResponse(ctx, remote.request(ctx, http.MethodGet, "/files", "", nil))
 		if err != nil {
 			return err
 		}
@@ -160,7 +160,7 @@ func run(address string, args []string) error {
 		if len(args) != 2 {
 			return errors.New("usage: client delete SERVER_NAME")
 		}
-		if _, err := remote.request(ctx, http.MethodDelete, filePath(args[1]), "", nil); err != nil {
+		if _, err := awaitResponse(ctx, remote.request(ctx, http.MethodDelete, filePath(args[1]), "", nil)); err != nil {
 			return err
 		}
 		fmt.Println("File deleted.")
@@ -215,7 +215,7 @@ func (client client) upload(ctx context.Context, algorithmName, source, name, mo
 	if err != nil {
 		return err
 	}
-	if _, err := client.request(ctx, http.MethodPut, filePath(name), "application/octet-stream", encrypted); err != nil {
+	if _, err := awaitResponse(ctx, client.request(ctx, http.MethodPut, filePath(name), "application/octet-stream", encrypted)); err != nil {
 		return err
 	}
 	fmt.Println("File uploaded.")
@@ -227,7 +227,7 @@ func (client client) download(ctx context.Context, name, target string) error {
 	if err != nil {
 		return err
 	}
-	data, err := client.request(ctx, http.MethodGet, filePath(name), "", nil)
+	data, err := awaitResponse(ctx, client.request(ctx, http.MethodGet, filePath(name), "", nil))
 	if err != nil {
 		return err
 	}
@@ -264,24 +264,23 @@ func readLimited(reader io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func (client client) request(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
-	result := client.startRequest(ctx, method, path, contentType, body)
+func (client client) request(ctx context.Context, method, path, contentType string, body []byte) <-chan response {
+	result := make(chan response, 1)
+	go func() {
+		defer close(result)
+		data, err := client.exchange(ctx, method, path, contentType, body)
+		result <- response{body: data, err: err}
+	}()
+	return result
+}
+
+func awaitResponse(ctx context.Context, result <-chan response) ([]byte, error) {
 	select {
 	case reply := <-result:
 		return reply.body, reply.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func (client client) startRequest(ctx context.Context, method, path, contentType string, body []byte) <-chan response {
-	result := make(chan response, 1)
-	go func() {
-		data, err := client.exchange(ctx, method, path, contentType, body)
-		result <- response{body: data, err: err}
-		close(result)
-	}()
-	return result
 }
 
 func (client client) exchange(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
