@@ -104,7 +104,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm Algorithm, selectedModes ...cipher.Mode) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -112,13 +112,6 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, selectedModes ...cipher
 		return nil, err
 	}
 
-	mode := cipher.CBC
-	if len(selectedModes) > 1 {
-		return nil, errors.New("specify only one encryption mode")
-	}
-	if len(selectedModes) == 1 {
-		mode = selectedModes[0]
-	}
 	if mode > cipher.RandomDelta {
 		return nil, errors.New("unknown encryption mode")
 	}
