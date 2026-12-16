@@ -84,7 +84,7 @@ func TestFileWorkflows(t *testing.T) {
 			if err := os.WriteFile(source, plaintext, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := owner.upload(ctx, algorithm, source, name); err != nil {
+			if err := owner.upload(ctx, algorithm, source, name, "CBC"); err != nil {
 				t.Fatal(err)
 			}
 			encrypted, err := os.ReadFile(filepath.Join(storage, "files", "owner", name))

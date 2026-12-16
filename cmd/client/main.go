@@ -182,14 +182,10 @@ func filePath(name string) string {
 	return "/files/" + url.PathEscape(strings.TrimPrefix(name, "/"))
 }
 
-func (client client) upload(ctx context.Context, algorithmName, source, name string, modeNames ...string) error {
+func (client client) upload(ctx context.Context, algorithmName, source, name, modeName string) error {
 	algorithm, err := filecrypt.ParseAlgorithm(algorithmName)
 	if err != nil {
 		return err
-	}
-	modeName := "CBC"
-	if len(modeNames) > 0 {
-		modeName = modeNames[0]
 	}
 	mode, err := filecrypt.ParseMode(modeName)
 	if err != nil {
