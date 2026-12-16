@@ -112,9 +112,6 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]by
 		return nil, err
 	}
 
-	if mode > cipher.RandomDelta {
-		return nil, errors.New("unknown encryption mode")
-	}
 	header := make([]byte, headerSize)
 	copy(header, magic)
 	header[len(magic)] = byte(algorithm)
@@ -176,7 +173,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	}
 
 	iv, payload := fields[:blockSize], fields[blockSize:]
-	if mode > cipher.RandomDelta || len(payload) == 0 || len(payload)%blockSize != 0 {
+	if len(payload) == 0 || len(payload)%blockSize != 0 {
 		return nil, ErrInvalidFile
 	}
 	contextIV := iv
