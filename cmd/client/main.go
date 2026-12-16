@@ -39,14 +39,15 @@ const usage = `Usage: client [-server URL] command [arguments]
   register LOGIN
   login LOGIN
   list
-  upload [-mode ecb|cbc|pcbc|cfb|ofb|ctr|rd] rc5|serpent LOCAL_FILE [SERVER_NAME]
+  upload [-mode MODE] [-padding PADDING] rc5|serpent LOCAL_FILE [SERVER_NAME]
   download SERVER_NAME LOCAL_FILE
   delete SERVER_NAME
 
 CRYPTO_PASSWORD — password for register and login.
 CRYPTO_TOKEN    — token for file operations.
 CRYPTO_KEY      — key for upload and download, 16, 24, or 32 bytes in hex.
-The default encryption mode is CBC.
+Modes: ECB, CBC, PCBC, CFB, OFB, CTR, RD (default: CBC).
+Padding: Zeros, ANSIX923, PKCS7, ISO10126 (default: PKCS7).
 `
 
 func main() {
@@ -139,18 +140,19 @@ func run(address string, args []string) error {
 	case "upload":
 		flags := flag.NewFlagSet("upload", flag.ContinueOnError)
 		mode := flags.String("mode", "CBC", "encryption mode: ECB, CBC, PCBC, CFB, OFB, CTR, or RD")
+		padding := flags.String("padding", "PKCS7", "padding: Zeros, ANSIX923, PKCS7, or ISO10126")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
 		uploadArgs := flags.Args()
 		if len(uploadArgs) != 2 && len(uploadArgs) != 3 {
-			return errors.New("usage: client upload [-mode ECB|CBC|PCBC|CFB|OFB|CTR|RD] rc5|serpent LOCAL_FILE [SERVER_NAME]")
+			return errors.New("usage: client upload [-mode MODE] [-padding PADDING] rc5|serpent LOCAL_FILE [SERVER_NAME]")
 		}
 		name := filepath.Base(uploadArgs[1])
 		if len(uploadArgs) == 3 {
 			name = uploadArgs[2]
 		}
-		return remote.upload(ctx, uploadArgs[0], uploadArgs[1], name, *mode)
+		return remote.upload(ctx, uploadArgs[0], uploadArgs[1], name, *mode, *padding)
 	case "download":
 		if len(args) != 3 {
 			return errors.New("usage: client download SERVER_NAME LOCAL_FILE")
@@ -182,12 +184,16 @@ func filePath(name string) string {
 	return "/files/" + url.PathEscape(strings.TrimPrefix(name, "/"))
 }
 
-func (client client) upload(ctx context.Context, algorithmName, source, name, modeName string) error {
+func (client client) upload(ctx context.Context, algorithmName, source, name, modeName, paddingName string) error {
 	algorithm, err := filecrypt.ParseAlgorithm(algorithmName)
 	if err != nil {
 		return err
 	}
 	mode, err := filecrypt.ParseMode(modeName)
+	if err != nil {
+		return err
+	}
+	padding, err := filecrypt.ParsePadding(paddingName)
 	if err != nil {
 		return err
 	}
@@ -211,7 +217,7 @@ func (client client) upload(ctx context.Context, algorithmName, source, name, mo
 	if err != nil {
 		return err
 	}
-	encrypted, err := filecrypt.Encrypt(plaintext, key, algorithm, mode)
+	encrypted, err := filecrypt.Encrypt(plaintext, key, algorithm, mode, padding)
 	if err != nil {
 		return err
 	}

@@ -24,7 +24,8 @@ const (
 const (
 	algorithmOffset = len(magic)
 	modeOffset      = algorithmOffset + 1
-	saltOffset      = modeOffset + 1
+	paddingOffset   = modeOffset + 1
+	saltOffset      = paddingOffset + 1
 	headerSize      = saltOffset + saltSize
 )
 
@@ -69,6 +70,21 @@ func ParseMode(name string) (cipher.Mode, error) {
 	}
 }
 
+func ParsePadding(name string) (cipher.Padding, error) {
+	switch strings.ToLower(name) {
+	case "zeros":
+		return cipher.Zeros, nil
+	case "ansix923":
+		return cipher.ANSIX923, nil
+	case "pkcs7":
+		return cipher.PKCS7, nil
+	case "iso10126":
+		return cipher.ISO10126, nil
+	default:
+		return 0, fmt.Errorf("unknown padding %q; choose Zeros, ANSIX923, PKCS7 or ISO10126", name)
+	}
+}
+
 func ValidateKey(key []byte) error {
 	switch len(key) {
 	case 16, 24, 32:
@@ -102,7 +118,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode, padding cipher.Padding) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -114,6 +130,7 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]by
 	copy(header, magic)
 	header[algorithmOffset] = byte(algorithm)
 	header[modeOffset] = byte(mode)
+	header[paddingOffset] = byte(padding)
 	if _, err := rand.Read(header[saltOffset:]); err != nil {
 		return nil, err
 	}
@@ -122,8 +139,11 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]by
 		return nil, err
 	}
 	blockSize := block.BlockSize()
-	padding := blockSize - len(plaintext)%blockSize
-	data := make([]byte, len(header)+blockSize, len(header)+blockSize+len(plaintext)+padding+sha256.Size)
+	if padding == cipher.Zeros {
+		plaintext = append(bytes.Clone(plaintext), 0x80)
+	}
+	paddingSize := blockSize - len(plaintext)%blockSize
+	data := make([]byte, len(header)+blockSize, len(header)+blockSize+len(plaintext)+paddingSize+sha256.Size)
 	copy(data, header)
 	iv := data[len(header) : len(header)+blockSize]
 	if _, err := rand.Read(iv); err != nil {
@@ -133,7 +153,7 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]by
 	if mode == cipher.ECB {
 		contextIV = nil
 	}
-	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, cipher.PKCS7, contextIV)
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, padding, contextIV)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +177,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	content, signature := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
 	header := content[:headerSize]
 	mode := cipher.Mode(header[modeOffset])
+	padding := cipher.Padding(header[paddingOffset])
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
@@ -178,12 +199,21 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	if mode == cipher.ECB {
 		contextIV = nil
 	}
-	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, cipher.PKCS7, contextIV)
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, padding, contextIV)
 	if err != nil {
 		return nil, ErrInvalidFile
 	}
 	result := <-context.Decrypt(payload)
-	if result.Err != nil || len(result.Data) > api.MaxPlaintextSize {
+	if result.Err != nil {
+		return nil, ErrInvalidFile
+	}
+	if padding == cipher.Zeros {
+		if len(result.Data) == 0 || result.Data[len(result.Data)-1] != 0x80 {
+			return nil, ErrInvalidFile
+		}
+		result.Data = result.Data[:len(result.Data)-1]
+	}
+	if len(result.Data) > api.MaxPlaintextSize {
 		return nil, ErrInvalidFile
 	}
 	return result.Data, nil
