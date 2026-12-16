@@ -17,9 +17,15 @@ import (
 )
 
 const (
-	magic      = "CRYPT01"
-	saltSize   = 16
-	headerSize = len(magic) + 2 + saltSize
+	magic    = "CRYPT01"
+	saltSize = 16
+)
+
+const (
+	algorithmOffset = len(magic)
+	modeOffset      = algorithmOffset + 1
+	saltOffset      = modeOffset + 1
+	headerSize      = saltOffset + saltSize
 )
 
 type Algorithm byte
@@ -106,9 +112,9 @@ func Encrypt(plaintext, key []byte, algorithm Algorithm, mode cipher.Mode) ([]by
 
 	header := make([]byte, headerSize)
 	copy(header, magic)
-	header[len(magic)] = byte(algorithm)
-	header[len(magic)+1] = byte(mode)
-	if _, err := rand.Read(header[len(magic)+2:]); err != nil {
+	header[algorithmOffset] = byte(algorithm)
+	header[modeOffset] = byte(mode)
+	if _, err := rand.Read(header[saltOffset:]); err != nil {
 		return nil, err
 	}
 	block, err := newBlock(algorithm)
@@ -150,11 +156,11 @@ func Decrypt(data, key []byte) ([]byte, error) {
 
 	content, signature := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
 	header := content[:headerSize]
-	mode := cipher.Mode(header[len(magic)+1])
+	mode := cipher.Mode(header[modeOffset])
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
-	block, err := newBlock(Algorithm(header[len(magic)]))
+	block, err := newBlock(Algorithm(header[algorithmOffset]))
 	if err != nil {
 		return nil, err
 	}
