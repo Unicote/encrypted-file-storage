@@ -24,38 +24,7 @@ const (
 	Serpent    byte = 2
 )
 
-const (
-	ECB byte = iota
-	CBC
-	PCBC
-	CFB
-	OFB
-	CTR
-	RD
-)
-
 var ErrInvalidFile = errors.New("corrupted file or invalid key")
-
-func libraryMode(mode byte) cipher.Mode {
-	switch mode {
-	case ECB:
-		return cipher.ECB
-	case CBC:
-		return cipher.CBC
-	case PCBC:
-		return cipher.PCBC
-	case CFB:
-		return cipher.CFB
-	case OFB:
-		return cipher.OFB
-	case CTR:
-		return cipher.CTR
-	case RD:
-		return cipher.RandomDelta
-	default:
-		panic("invalid mode")
-	}
-}
 
 func ParseAlgorithm(name string) (byte, error) {
 	switch name {
@@ -68,22 +37,22 @@ func ParseAlgorithm(name string) (byte, error) {
 	}
 }
 
-func ParseMode(name string) (byte, error) {
+func ParseMode(name string) (cipher.Mode, error) {
 	switch strings.ToLower(name) {
 	case "ecb":
-		return ECB, nil
+		return cipher.ECB, nil
 	case "cbc":
-		return CBC, nil
+		return cipher.CBC, nil
 	case "pcbc":
-		return PCBC, nil
+		return cipher.PCBC, nil
 	case "cfb":
-		return CFB, nil
+		return cipher.CFB, nil
 	case "ofb":
-		return OFB, nil
+		return cipher.OFB, nil
 	case "ctr":
-		return CTR, nil
+		return cipher.CTR, nil
 	case "rd", "random-delta":
-		return RD, nil
+		return cipher.RandomDelta, nil
 	default:
 		return 0, fmt.Errorf("unknown mode %q; choose ECB, CBC, PCBC, CFB, OFB, CTR or RD", name)
 	}
@@ -130,7 +99,7 @@ func tag(key, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...byte) ([]byte, error) {
+func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...cipher.Mode) ([]byte, error) {
 	if len(plaintext) > api.MaxPlaintextSize {
 		return nil, errors.New("file exceeds the 32 MiB limit")
 	}
@@ -138,20 +107,20 @@ func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...byte) ([]by
 		return nil, err
 	}
 
-	mode := CBC
+	mode := cipher.CBC
 	if len(selectedModes) > 1 {
 		return nil, errors.New("specify only one encryption mode")
 	}
 	if len(selectedModes) == 1 {
 		mode = selectedModes[0]
 	}
-	if mode > RD {
+	if mode > cipher.RandomDelta {
 		return nil, errors.New("unknown encryption mode")
 	}
 	header := make([]byte, headerSize)
 	copy(header, magic)
 	header[len(magic)] = algorithm
-	header[len(magic)+1] = mode
+	header[len(magic)+1] = byte(mode)
 	if _, err := rand.Read(header[len(magic)+2:]); err != nil {
 		return nil, err
 	}
@@ -168,10 +137,10 @@ func Encrypt(plaintext, key []byte, algorithm byte, selectedModes ...byte) ([]by
 		return nil, err
 	}
 	contextIV := iv
-	if mode == ECB {
+	if mode == cipher.ECB {
 		contextIV = nil
 	}
-	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], libraryMode(mode), cipher.PKCS7, contextIV)
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, cipher.PKCS7, contextIV)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +163,7 @@ func Decrypt(data, key []byte) ([]byte, error) {
 
 	content, signature := data[:len(data)-sha256.Size], data[len(data)-sha256.Size:]
 	header := content[:headerSize]
-	mode := header[len(magic)+1]
+	mode := cipher.Mode(header[len(magic)+1])
 	if !hmac.Equal(signature, tag(deriveKey(key, header, "authentication"), content)) {
 		return nil, ErrInvalidFile
 	}
@@ -209,14 +178,14 @@ func Decrypt(data, key []byte) ([]byte, error) {
 	}
 
 	iv, payload := fields[:blockSize], fields[blockSize:]
-	if mode > RD || len(payload) == 0 || len(payload)%blockSize != 0 {
+	if mode > cipher.RandomDelta || len(payload) == 0 || len(payload)%blockSize != 0 {
 		return nil, ErrInvalidFile
 	}
 	contextIV := iv
-	if mode == ECB {
+	if mode == cipher.ECB {
 		contextIV = nil
 	}
-	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], libraryMode(mode), cipher.PKCS7, contextIV)
+	context, err := cipher.NewContext(block, deriveKey(key, header, "encryption")[:len(key)], mode, cipher.PKCS7, contextIV)
 	if err != nil {
 		return nil, ErrInvalidFile
 	}
