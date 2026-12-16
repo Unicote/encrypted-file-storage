@@ -1,6 +1,6 @@
 module crypto-project
 
-go 1.27.1
+go 1.27.4
 
 require github.com/ariollex/crypto v0.0.0
 
