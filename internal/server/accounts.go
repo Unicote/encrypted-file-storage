@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -55,24 +56,20 @@ func (server *Server) register(w http.ResponseWriter, r *http.Request) {
 		storageError(w)
 		return
 	}
-	temporary := filepath.Join("accounts", temporaryPrefix+newToken())
-	file, err := server.root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	result, err := server.db.ExecContext(r.Context(),
+		"INSERT INTO accounts (login, salt, hash) VALUES (?, ?, ?) ON CONFLICT(login) DO NOTHING",
+		credentials.Login, salt[:], hash)
 	if err != nil {
 		storageError(w)
 		return
 	}
-	defer server.root.Remove(temporary)
-	writeErr := json.NewEncoder(file).Encode(account{Salt: salt[:], Hash: hash})
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
+	inserted, err := result.RowsAffected()
+	if err != nil {
 		storageError(w)
 		return
 	}
-	target := filepath.Join("accounts", credentials.Login+".json")
-	if err := server.root.Link(temporary, target); errors.Is(err, os.ErrExist) {
+	if inserted == 0 {
 		fail(w, http.StatusConflict, "login is already taken")
-	} else if err != nil {
-		storageError(w)
 	} else {
 		w.WriteHeader(http.StatusCreated)
 	}
@@ -84,11 +81,11 @@ func (server *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stored account
-	data, err := server.root.ReadFile(filepath.Join("accounts", credentials.Login+".json"))
-	if errors.Is(err, os.ErrNotExist) {
+	err := server.db.QueryRowContext(r.Context(), "SELECT salt, hash FROM accounts WHERE login = ?", credentials.Login).Scan(&stored.Salt, &stored.Hash)
+	if errors.Is(err, sql.ErrNoRows) {
 		stored.Salt = make([]byte, 16)
 		stored.Hash = make([]byte, sha256.Size)
-	} else if err != nil || json.Unmarshal(data, &stored) != nil {
+	} else if err != nil {
 		storageError(w)
 		return
 	}

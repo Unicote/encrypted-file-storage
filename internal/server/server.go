@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,25 +32,29 @@ type session struct {
 
 type Server struct {
 	root     *os.Root
+	db       *sql.DB
 	mu       sync.Mutex
 	sessions map[[sha256.Size]byte]session
 }
 
 func New(dataDir string) (*Server, error) {
-	for _, folder := range []string{"accounts", "files"} {
-		if err := os.MkdirAll(filepath.Join(dataDir, folder), 0700); err != nil {
-			return nil, err
-		}
+	if err := os.MkdirAll(filepath.Join(dataDir, "files"), 0700); err != nil {
+		return nil, err
 	}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{root: root, sessions: make(map[[sha256.Size]byte]session)}, nil
+	db, err := openAccounts(dataDir, root)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return &Server{root: root, db: db, sessions: make(map[[sha256.Size]byte]session)}, nil
 }
 
 func (server *Server) Close() error {
-	return server.root.Close()
+	return errors.Join(server.db.Close(), server.root.Close())
 }
 
 func (server *Server) Handler() http.Handler {
